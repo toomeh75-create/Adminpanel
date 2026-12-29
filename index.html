@@ -61,7 +61,6 @@
             cursor: pointer;
             margin-bottom: 20px;
             display: none;
-            animation: pulse 1s infinite;
             box-shadow: 0 0 25px rgba(245, 158, 11, 0.7);
         }
         .stop-ring-btn.show { display: block; }
@@ -163,94 +162,116 @@
         let submissions = [];
         let audioCtx = null;
         let isRinging = false;
-        let ringLoopTimeout = null;
-        let vibrateInterval = null;
+        let ringSourceNode = null;
+        let ringGainNode = null;
 
-        // ----- CLASSIC LANDLINE / PHONE CALL RING -----
-        function playSingleRingBurst() {
-            if (!audioCtx || audioCtx.state === 'suspended') return;
-            const now = audioCtx.currentTime;
+        // ----- UNIQUE CONTINUOUS RINGTONE SYNTHESIS -----
+        // Creates a looping AudioBuffer so it never stops due to setTimeout throttling.
+        function buildUniqueRingBuffer(ctx) {
+            const sampleRate = ctx.sampleRate;
+            // 3.0 second loop cycle:
+            // 0.0–0.45s: two-tone chime (E6 -> C6 -> A6)
+            // 0.5–0.95s: echo response
+            // 1.0–2.6s: subtle electronic pulse so the user knows it's ringing continuously
+            const duration = 3.0;
+            const length = Math.floor(sampleRate * duration);
+            const buffer = ctx.createBuffer(1, length, sampleRate);
+            const data = buffer.getChannelData(0);
 
-            // Warble tone (classic phone bell)
-            const osc1 = audioCtx.createOscillator();
-            const osc2 = audioCtx.createOscillator();
-            const gain = audioCtx.createGain();
+            function addTone(startSec, endSec, freq, amp, type) {
+                const startIdx = Math.floor(startSec * sampleRate);
+                const endIdx = Math.floor(endSec * sampleRate);
+                for (let i = startIdx; i < endIdx; i++) {
+                    const t = (i - startIdx) / sampleRate;
+                    const env = Math.sin(Math.PI * (t / (endSec - startSec))); // smooth bell envelope
+                    let wave = 0;
+                    if (type === 'tri') wave = (2 / Math.PI) * Math.asin(Math.sin(2 * Math.PI * freq * t));
+                    else if (type === 'sine') wave = Math.sin(2 * Math.PI * freq * t);
+                    else wave = Math.sin(2 * Math.PI * freq * t) * 0.7 + Math.sin(4 * Math.PI * freq * t) * 0.3;
+                    data[i] += wave * env * amp;
+                }
+            }
 
-            osc1.type = 'sine';
-            osc2.type = 'sine';
-            osc1.frequency.value = 440;
-            osc2.frequency.value = 480;
+            // Unique "urgent office phone" melody:
+            // Ding 1 (high), Ding 2 (mid)
+            addTone(0.0, 0.28, 1046.5, 0.45, 'sine');   // C6
+            addTone(0.12, 0.42, 1318.5, 0.4, 'sine');   // E6
+            addTone(0.35, 0.72, 880.0, 0.4, 'sine');    // A5
 
-            // Modulate between 440/480 for classic bell warble
-            const lfo = audioCtx.createOscillator();
-            const lfoGain = audioCtx.createGain();
-            lfo.frequency.value = 20; // fast warble
-            lfoGain.gain.value = 40;
+            // Second double-beep
+            addTone(0.85, 1.13, 1046.5, 0.4, 'sine');
+            addTone(0.97, 1.27, 1318.5, 0.35, 'sine');
+            addTone(1.20, 1.57, 880.0, 0.35, 'sine');
 
-            lfo.connect(lfoGain);
-            lfoGain.connect(osc1.frequency);
-            lfoGain.connect(osc2.frequency);
+            // Low subtle pulse in background every 0.5s from 1.8s to 2.8s
+            addTone(1.8, 2.0, 440, 0.12, 'tri');
+            addTone(2.2, 2.4, 440, 0.12, 'tri');
+            addTone(2.6, 2.8, 440, 0.12, 'tri');
 
-            gain.gain.setValueAtTime(0.5, now);
-            gain.gain.setValueAtTime(0.5, now + 0.35);
-            gain.gain.linearRampToValueAtTime(0.001, now + 0.45);
-
-            osc1.connect(gain);
-            osc2.connect(gain);
-            gain.connect(audioCtx.destination);
-
-            osc1.start(now);
-            osc2.start(now);
-            lfo.start(now);
-
-            osc1.stop(now + 0.5);
-            osc2.stop(now + 0.5);
-            lfo.stop(now + 0.5);
+            return buffer;
         }
 
-        function startRingingLoop() {
+        function startRingtoneLoop() {
             if (isRinging) return;
             isRinging = true;
 
-            // Unlock audio if needed
             if (!audioCtx) {
                 try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
             }
+
+            const startPlayback = () => {
+                // Stop any existing
+                if (ringSourceNode) { try { ringSourceNode.stop(); } catch(e){} }
+                if (ringGainNode) { try { ringGainNode.disconnect(); } catch(e){} }
+
+                const buffer = buildUniqueRingBuffer(audioCtx);
+                const source = audioCtx.createBufferSource();
+                source.buffer = buffer;
+                source.loop = true;
+
+                const gain = audioCtx.createGain();
+                gain.gain.value = 0.85;
+
+                source.connect(gain);
+                gain.connect(audioCtx.destination);
+                source.start(0);
+
+                ringSourceNode = source;
+                ringGainNode = gain;
+            };
+
             if (audioCtx.state === 'suspended') {
-                audioCtx.resume().then(() => {
-                    runRingCycle();
-                }).catch(()=>{});
+                audioCtx.resume().then(startPlayback).catch(()=>{});
             } else {
-                runRingCycle();
+                startPlayback();
             }
 
-            // Vibrate pattern repeatedly (works on Android & some iOS browsers)
+            // Also vibrate continuously if supported
             if (navigator.vibrate) {
-                const vibPattern = [600, 200, 600, 200, 600, 1200];
-                navigator.vibrate(vibPattern);
-                vibrateInterval = setInterval(() => {
-                    if (isRinging) navigator.vibrate(vibPattern);
-                }, 2500);
+                vibratePatternLoop();
             }
         }
 
-        function runRingCycle() {
+        let vibrateTimer = null;
+        function vibratePatternLoop() {
             if (!isRinging) return;
-            // First double-ring
-            playSingleRingBurst();
-            setTimeout(() => {
-                if (isRinging) playSingleRingBurst();
-            }, 600);
-            // Schedule next ring cycle every 2.8 seconds
-            ringLoopTimeout = setTimeout(() => {
-                if (isRinging) runRingCycle();
-            }, 2800);
+            if (navigator.vibrate) navigator.vibrate([500, 150, 500, 400, 500, 150, 500, 1000]);
+            vibrateTimer = setTimeout(() => {
+                if (isRinging) vibratePatternLoop();
+            }, 3200);
         }
 
         function stopRinging() {
             isRinging = false;
-            if (ringLoopTimeout) { clearTimeout(ringLoopTimeout); ringLoopTimeout = null; }
-            if (vibrateInterval) { clearInterval(vibrateInterval); vibrateInterval = null; }
+            if (ringSourceNode) {
+                try { ringSourceNode.stop(); } catch(e){}
+                ringSourceNode = null;
+            }
+            if (ringGainNode) {
+                try { ringGainNode.disconnect(); } catch(e){}
+                ringGainNode = null;
+            }
+            if (vibrateTimer) { clearTimeout(vibrateTimer); vibrateTimer = null; }
             if (navigator.vibrate) navigator.vibrate(0);
             ringBanner.classList.remove('show');
             stopRingBtn.classList.remove('show');
@@ -262,7 +283,7 @@
             if (!ringEnabled.checked) return;
             ringBanner.classList.add('show');
             stopRingBtn.classList.add('show');
-            startRingingLoop();
+            startRingtoneLoop();
         }
 
         function escapeHtml(t) {
