@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin Panel</title>
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#0f172a">
+    <style>
+        * { box-sizing: border-box; margin: 0; font-family: system-ui, 'Segoe UI', Roboto, sans-serif; }
+        body { background: #0f172a; min-height: 100vh; padding: 20px; color: #e2e8f0; }
+        .container { max-width: 900px; margin: 0 auto; }
+        .header {
+            display: flex; justify-content: space-between; align-items: center;
+            margin-bottom: 24px; flex-wrap: wrap; gap: 16px;
+        }
+        .header h1 { font-size: 1.8rem; color: #f8fafc; }
+        .header h1::before { content: "📋 "; }
+        .controls { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; }
+        .toggle {
+            display: flex; align-items: center; gap: 10px;
+            background: #1e293b; padding: 10px 16px; border-radius: 40px;
+            cursor: pointer; user-select: none;
+        }
+        .toggle input { width: 18px; height: 18px; accent-color: #3b82f6; cursor: pointer; }
+        .toggle label { color: #cbd5e1; font-weight: 500; cursor: pointer; font-size: 0.9rem; }
+        .conn-badge {
+            padding: 8px 16px; border-radius: 40px; font-size: 0.85rem;
+            font-weight: 600; display: flex; align-items: center; gap: 8px;
+        }
+        .conn-badge.online { background: #065f46; color: #6ee7b7; }
+        .conn-badge.offline { background: #7f1d1d; color: #fca5a5; }
+        .conn-badge .dot {
+            width: 8px; height: 8px; border-radius: 50%;
+            background: currentColor; animation: pulse 1.5s infinite;
+        }
+        @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+        .ring-banner {
+            background: linear-gradient(90deg, #dc2626, #ef4444);
+            color: white; padding: 16px 24px; border-radius: 12px;
+            font-weight: 700; text-align: center; margin-bottom: 20px;
+            font-size: 1.1rem; display: none;
+            animation: ringFlash 0.5s infinite;
+        }
+        .ring-banner.show { display: block; }
+        @keyframes ringFlash {
+            0%,100% { transform: scale(1); box-shadow: 0 0 20px #ef4444; }
+            50% { transform: scale(1.02); box-shadow: 0 0 40px #ef4444; }
+        }
+
+        .push-bar {
+            background: #1e293b; padding: 16px; border-radius: 12px;
+            margin-bottom: 20px; display: flex; justify-content: space-between;
+            align-items: center; flex-wrap: wrap; gap: 12px;
+            border: 1px solid #334155;
+        }
+        .push-bar p { color: #cbd5e1; font-size: 0.9rem; }
+        .push-btn {
+            background: #3b82f6; color: white; border: none;
+            padding: 10px 20px; border-radius: 8px; font-weight: 600;
+            cursor: pointer; font-size: 0.9rem;
+        }
+        .push-btn:disabled { background: #475569; color: #94a3b8; }
+
+        .table-wrap {
+            background: #1e293b; border-radius: 16px; overflow: hidden;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+        }
+        table { width: 100%; border-collapse: collapse; }
+        th {
+            background: #0f172a; color: #94a3b8; font-weight: 600;
+            padding: 16px; text-align: left; font-size: 0.85rem;
+            text-transform: uppercase; letter-spacing: 0.5px;
+            position: sticky; top: 0;
+        }
+        td {
+            padding: 14px 16px; border-bottom: 1px solid #334155;
+            color: #e2e8f0; font-size: 0.95rem;
+        }
+        tr:last-child td { border-bottom: none; }
+        tr.new-row { animation: highlight 2s ease-out; }
+        @keyframes highlight {
+            0% { background: #3b82f6; }
+            100% { background: transparent; }
+        }
+        .empty { text-align: center; color: #64748b; padding: 60px 16px; font-style: italic; }
+        .count { color: #94a3b8; font-size: 0.9rem; margin-top: 16px; text-align: right; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Admin Panel</h1>
+            <div class="controls">
+                <div class="toggle">
+                    <input type="checkbox" id="ringEnabled" checked>
+                    <label for="ringEnabled">🔔 Ringtone</label>
+                </div>
+                <div class="conn-badge offline" id="connBadge">
+                    <span class="dot"></span>
+                    <span id="connText">Connecting…</span>
+                </div>
+            </div>
+        </div>
+
+        <div class="ring-banner" id="ringBanner">🔔 NEW SUBMISSION RECEIVED!</div>
+
+        <div class="push-bar">
+            <p>📱 Want phone notifications even when closed? (iPhone: Add to Home Screen first)</p>
+            <button class="push-btn" id="enablePushBtn">Enable Phone Push</button>
+        </div>
+
+        <div class="table-wrap">
+            <table>
+                <thead>
+                    <tr>
+                        <th>First Name</th>
+                        <th>Last Name</th>
+                        <th>Time</th>
+                    </tr>
+                </thead>
+                <tbody id="tableBody">
+                    <tr><td colspan="3" class="empty">No submissions yet…</td></tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="count" id="count"></div>
+    </div>
+
+    <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+    <script>
+        const SERVER_URL = 'https://form-server-3.onrender.com';
+        const VAPID_PUBLIC_KEY = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U';
+
+        const tableBody = document.getElementById('tableBody');
+        const countEl = document.getElementById('count');
+        const ringEnabled = document.getElementById('ringEnabled');
+        const ringBanner = document.getElementById('ringBanner');
+        const connBadge = document.getElementById('connBadge');
+        const connText = document.getElementById('connText');
+        const enablePushBtn = document.getElementById('enablePushBtn');
+
+        let submissions = [];
+        let audioCtx = null;
+
+        function playRingtone() {
+            if (!ringEnabled.checked) return;
+            if (!audioCtx) {
+                try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
+                catch (e) { return; }
+            }
+            const doPlay = () => {
+                const now = audioCtx.currentTime;
+                const o1 = audioCtx.createOscillator(), g1 = audioCtx.createGain();
+                o1.type = 'sine'; o1.frequency.value = 880;
+                g1.gain.setValueAtTime(0.4, now);
+                g1.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
+                o1.connect(g1).connect(audioCtx.destination);
+                o1.start(now); o1.stop(now + 0.4);
+
+                const o2 = audioCtx.createOscillator(), g2 = audioCtx.createGain();
+                o2.type = 'sine'; o2.frequency.value = 1174;
+                g2.gain.setValueAtTime(0.35, now + 0.2);
+                g2.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
+                o2.connect(g2).connect(audioCtx.destination);
+                o2.start(now + 0.2); o2.stop(now + 0.7);
+            };
+            if (audioCtx.state === 'suspended') audioCtx.resume().then(doPlay).catch(()=>{});
+            else doPlay();
+        }
+
+        let bannerTimeout = null;
+        function showRingBanner() {
+            ringBanner.classList.add('show');
+            if (bannerTimeout) clearTimeout(bannerTimeout);
+            bannerTimeout = setTimeout(() => ringBanner.classList.remove('show'), 4000);
+        }
+
+        function escapeHtml(t) {
+            const d = document.createElement('div');
+            d.textContent = t;
+            return d.innerHTML;
+        }
+
+        function renderTable() {
+            if (submissions.length === 0) {
+                tableBody.innerHTML = '<tr><td colspan="3" class="empty">No submissions yet…</td></tr>';
+                countEl.textContent = '';
+                return;
+            }
+            const sorted = [...submissions].sort((a, b) => b.timestamp - a.timestamp);
+            tableBody.innerHTML = sorted.map(s => `
+                <tr data-id="${s.id}">
+                    <td>${escapeHtml(s.firstName)}</td>
+                    <td>${escapeHtml(s.lastName)}</td>
+                    <td>${new Date(s.timestamp).toLocaleString()}</td>
+                </tr>
+            `).join('');
+            countEl.textContent = `Total: ${submissions.length} submissions`;
+        }
+
+        const socket = io(SERVER_URL, { transports: ['websocket', 'polling'] });
+
+        socket.on('connect', () => {
+            connBadge.className = 'conn-badge online';
+            connText.textContent = 'Live';
+        });
+        socket.on('disconnect', () => {
+            connBadge.className = 'conn-badge offline';
+            connText.textContent = 'Reconnecting…';
+        });
+        socket.on('connect_error', () => {
+            connBadge.className = 'conn-badge offline';
+            connText.textContent = 'Offline';
+        });
+        socket.on('all-submissions', (data) => {
+            submissions = data;
+            renderTable();
+        });
+        socket.on('new-submission', (entry) => {
+            submissions.push(entry);
+            renderTable();
+            playRingtone();
+            showRingBanner();
+            const row = document.querySelector(`tr[data-id="${entry.id}"]`);
+            if (row) row.classList.add('new-row');
+        });
+
+        document.body.addEventListener('click', () => {
+            if (!audioCtx) {
+                try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {}
+            }
+            if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume().catch(()=>{});
+        }, { passive: true });
+
+        function urlBase64ToUint8Array(base64String) {
+            const padding = '='.repeat((4 - base64String.length % 4) % 4);
+            const base64 = (base64String + padding).replace(/\-/g, '+').replace(/_/g, '/');
+            const rawData = atob(base64);
+            const outputArray = new Uint8Array(rawData.length);
+            for (let i = 0; i < rawData.length; ++i) outputArray[i] = rawData.charCodeAt(i);
+            return outputArray;
+        }
+
+        enablePushBtn.addEventListener('click', async () => {
+            if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+                alert('Push not supported on this browser. On iPhone, tap Share → Add to Home Screen first, then open from there.');
+                return;
+            }
+            try {
+                const reg = await navigator.serviceWorker.register('sw.js');
+                await navigator.serviceWorker.ready;
+                const permission = await Notification.requestPermission();
+                if (permission !== 'granted') {
+                    alert('Notification permission denied.');
+                    return;
+                }
+                const subscription = await reg.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+                });
+                await fetch(`${SERVER_URL}/api/subscribe`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(subscription)
+                });
+                enablePushBtn.textContent = '✅ Push Enabled';
+                enablePushBtn.disabled = true;
+            } catch (err) {
+                console.error(err);
+                alert('Push setup failed: ' + err.message);
+            }
+        });
+
+        window.addEventListener('beforeunload', () => {
+            try { localStorage.setItem('admin_cache', JSON.stringify(submissions)); } catch (e) {}
+        });
+        try {
+            const cached = localStorage.getItem('admin_cache');
+            if (cached) { submissions = JSON.parse(cached); renderTable(); }
+        } catch (e) {}
+    </script>
+</body>
+</html>
