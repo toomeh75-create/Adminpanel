@@ -39,15 +39,32 @@
         .ring-banner {
             background: linear-gradient(90deg, #dc2626, #ef4444);
             color: white; padding: 16px 24px; border-radius: 12px;
-            font-weight: 700; text-align: center; margin-bottom: 20px;
+            font-weight: 700; text-align: center; margin-bottom: 16px;
             font-size: 1.1rem; display: none;
-            animation: ringFlash 0.5s infinite;
+            animation: ringFlash 0.6s infinite;
         }
         .ring-banner.show { display: block; }
         @keyframes ringFlash {
             0%,100% { transform: scale(1); box-shadow: 0 0 20px #ef4444; }
-            50% { transform: scale(1.02); box-shadow: 0 0 40px #ef4444; }
+            50% { transform: scale(1.03); box-shadow: 0 0 45px #ef4444; }
         }
+
+        .stop-ring-btn {
+            width: 100%;
+            background: #f59e0b;
+            color: #000;
+            font-weight: 800;
+            font-size: 1.1rem;
+            padding: 16px;
+            border: none;
+            border-radius: 12px;
+            cursor: pointer;
+            margin-bottom: 20px;
+            display: none;
+            animation: pulse 1s infinite;
+            box-shadow: 0 0 25px rgba(245, 158, 11, 0.7);
+        }
+        .stop-ring-btn.show { display: block; }
 
         .push-bar {
             background: #1e293b; padding: 16px; border-radius: 12px;
@@ -95,7 +112,7 @@
             <div class="controls">
                 <div class="toggle">
                     <input type="checkbox" id="ringEnabled" checked>
-                    <label for="ringEnabled">🔔 Ringtone</label>
+                    <label for="ringEnabled">🔔 Call Ringtone</label>
                 </div>
                 <div class="conn-badge offline" id="connBadge">
                     <span class="dot"></span>
@@ -104,7 +121,8 @@
             </div>
         </div>
 
-        <div class="ring-banner" id="ringBanner">🔔 NEW SUBMISSION RECEIVED!</div>
+        <div class="ring-banner" id="ringBanner">📞 INCOMING SUBMISSION — RINGING!</div>
+        <button class="stop-ring-btn" id="stopRingBtn">🛑 STOP RINGING (ANSWER)</button>
 
         <div class="push-bar">
             <p>📱 Want phone notifications even when closed? (iPhone: Add to Home Screen first)</p>
@@ -137,44 +155,114 @@
         const countEl = document.getElementById('count');
         const ringEnabled = document.getElementById('ringEnabled');
         const ringBanner = document.getElementById('ringBanner');
+        const stopRingBtn = document.getElementById('stopRingBtn');
         const connBadge = document.getElementById('connBadge');
         const connText = document.getElementById('connText');
         const enablePushBtn = document.getElementById('enablePushBtn');
 
         let submissions = [];
         let audioCtx = null;
+        let isRinging = false;
+        let ringLoopTimeout = null;
+        let vibrateInterval = null;
 
-        function playRingtone() {
-            if (!ringEnabled.checked) return;
-            if (!audioCtx) {
-                try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); }
-                catch (e) { return; }
-            }
-            const doPlay = () => {
-                const now = audioCtx.currentTime;
-                const o1 = audioCtx.createOscillator(), g1 = audioCtx.createGain();
-                o1.type = 'sine'; o1.frequency.value = 880;
-                g1.gain.setValueAtTime(0.4, now);
-                g1.gain.exponentialRampToValueAtTime(0.001, now + 0.4);
-                o1.connect(g1).connect(audioCtx.destination);
-                o1.start(now); o1.stop(now + 0.4);
+        // ----- CLASSIC LANDLINE / PHONE CALL RING -----
+        function playSingleRingBurst() {
+            if (!audioCtx || audioCtx.state === 'suspended') return;
+            const now = audioCtx.currentTime;
 
-                const o2 = audioCtx.createOscillator(), g2 = audioCtx.createGain();
-                o2.type = 'sine'; o2.frequency.value = 1174;
-                g2.gain.setValueAtTime(0.35, now + 0.2);
-                g2.gain.exponentialRampToValueAtTime(0.001, now + 0.7);
-                o2.connect(g2).connect(audioCtx.destination);
-                o2.start(now + 0.2); o2.stop(now + 0.7);
-            };
-            if (audioCtx.state === 'suspended') audioCtx.resume().then(doPlay).catch(()=>{});
-            else doPlay();
+            // Warble tone (classic phone bell)
+            const osc1 = audioCtx.createOscillator();
+            const osc2 = audioCtx.createOscillator();
+            const gain = audioCtx.createGain();
+
+            osc1.type = 'sine';
+            osc2.type = 'sine';
+            osc1.frequency.value = 440;
+            osc2.frequency.value = 480;
+
+            // Modulate between 440/480 for classic bell warble
+            const lfo = audioCtx.createOscillator();
+            const lfoGain = audioCtx.createGain();
+            lfo.frequency.value = 20; // fast warble
+            lfoGain.gain.value = 40;
+
+            lfo.connect(lfoGain);
+            lfoGain.connect(osc1.frequency);
+            lfoGain.connect(osc2.frequency);
+
+            gain.gain.setValueAtTime(0.5, now);
+            gain.gain.setValueAtTime(0.5, now + 0.35);
+            gain.gain.linearRampToValueAtTime(0.001, now + 0.45);
+
+            osc1.connect(gain);
+            osc2.connect(gain);
+            gain.connect(audioCtx.destination);
+
+            osc1.start(now);
+            osc2.start(now);
+            lfo.start(now);
+
+            osc1.stop(now + 0.5);
+            osc2.stop(now + 0.5);
+            lfo.stop(now + 0.5);
         }
 
-        let bannerTimeout = null;
-        function showRingBanner() {
+        function startRingingLoop() {
+            if (isRinging) return;
+            isRinging = true;
+
+            // Unlock audio if needed
+            if (!audioCtx) {
+                try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { return; }
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume().then(() => {
+                    runRingCycle();
+                }).catch(()=>{});
+            } else {
+                runRingCycle();
+            }
+
+            // Vibrate pattern repeatedly (works on Android & some iOS browsers)
+            if (navigator.vibrate) {
+                const vibPattern = [600, 200, 600, 200, 600, 1200];
+                navigator.vibrate(vibPattern);
+                vibrateInterval = setInterval(() => {
+                    if (isRinging) navigator.vibrate(vibPattern);
+                }, 2500);
+            }
+        }
+
+        function runRingCycle() {
+            if (!isRinging) return;
+            // First double-ring
+            playSingleRingBurst();
+            setTimeout(() => {
+                if (isRinging) playSingleRingBurst();
+            }, 600);
+            // Schedule next ring cycle every 2.8 seconds
+            ringLoopTimeout = setTimeout(() => {
+                if (isRinging) runRingCycle();
+            }, 2800);
+        }
+
+        function stopRinging() {
+            isRinging = false;
+            if (ringLoopTimeout) { clearTimeout(ringLoopTimeout); ringLoopTimeout = null; }
+            if (vibrateInterval) { clearInterval(vibrateInterval); vibrateInterval = null; }
+            if (navigator.vibrate) navigator.vibrate(0);
+            ringBanner.classList.remove('show');
+            stopRingBtn.classList.remove('show');
+        }
+
+        stopRingBtn.addEventListener('click', stopRinging);
+
+        function triggerIncomingAlert() {
+            if (!ringEnabled.checked) return;
             ringBanner.classList.add('show');
-            if (bannerTimeout) clearTimeout(bannerTimeout);
-            bannerTimeout = setTimeout(() => ringBanner.classList.remove('show'), 4000);
+            stopRingBtn.classList.add('show');
+            startRingingLoop();
         }
 
         function escapeHtml(t) {
@@ -221,8 +309,7 @@
         socket.on('new-submission', (entry) => {
             submissions.push(entry);
             renderTable();
-            playRingtone();
-            showRingBanner();
+            triggerIncomingAlert();
             const row = document.querySelector(`tr[data-id="${entry.id}"]`);
             if (row) row.classList.add('new-row');
         });
